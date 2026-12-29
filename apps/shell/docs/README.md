@@ -116,6 +116,14 @@ Shell mounts the shared toaster and listens for offline → online connection to
 > - Do not import React pages from other apps
 > - Do not put `service_role` or secrets in `NEXT_PUBLIC_*`
 
+## Mobile auth & API contract
+
+Platform contract for future native clients (documentation only — no mobile app, API endpoints, or auth-provider changes):
+
+- [Mobile auth & API contract](./mobile-auth-contract.md) — hybrid decision, session lifecycle, storage, suspension, web coexistence, and open decisions
+- [Mobile API & RLS authorization matrix](./mobile-api-matrix.md) — direct vs server-side table/RPC matrix and verified RLS/config gaps
+- [Mobile error & test-scenario contract](./mobile-error-contract.md) — stable error codes and scenario review matrix
+
 ## Related reading
 
 - [Architecture](/handbook/architecture)
