@@ -1,5 +1,6 @@
 import { redirect } from 'next/navigation';
-import { createClient, getUserPermissions, requireActiveUser } from '@campuz360/auth/server';
+import { createClient, getUser, getUserPermissions } from '@campuz360/auth/server';
+import { shellUrl, NEXUS_LOGIN_PATH } from '@campuz360/auth';
 import {
   Badge,
   Button,
@@ -47,7 +48,8 @@ export default async function ConnectHome({
 }: {
   searchParams: Promise<{ page?: string; pageSize?: string; view?: string; sort?: string; dir?: string }>;
 }) {
-  const user = await requireActiveUser();
+  const user = await getUser();
+  if (!user) redirect(shellUrl(NEXUS_LOGIN_PATH));
   const params = await searchParams;
   const { page, pageSize } = parseListQuery(params);
   const view = parseListView(params.view);
@@ -121,7 +123,7 @@ export default async function ConnectHome({
               >
                 <div className="space-y-1">
                   <Label htmlFor="announcement-title">Announcement title</Label>
-                  <Input id="announcement-title" name="title" required />
+                  <Input id="announcement-title" name="title" minLength={3} maxLength={120} required />
                 </div>
                 <RichTextField name="content" label="Announcement content" required maxLength={5000} />
                 <div className="space-y-1">
@@ -132,7 +134,7 @@ export default async function ConnectHome({
                     <option value="staff">Staff</option>
                   </Select>
                 </div>
-                <DialogFormFooter primary={<Button type="submit">Publish</Button>} />
+                <DialogFormFooter className="flex-wrap" primary={<Button type="submit">Publish</Button>} />
               </CampusToastForm>
             </FormDrawer>
           ) : null
