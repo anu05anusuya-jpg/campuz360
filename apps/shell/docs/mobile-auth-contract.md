@@ -56,14 +56,14 @@ Local CLI baseline (`supabase/config.toml`; hosted values must be verified per e
 ### Suspension & revocation
 
 - Account suspension sets `public.profiles.is_active = false` (protected by `trg_protect_profile_is_active` and `nexus.admin` check in `20261226201000_nexus_protect_profile_is_active.sql`).
-- On app foreground, sign-in, and token refresh, clients **should** read their own `profiles.is_active` (matching `isUserActive()` / `requireActiveUser()` in `@campuz360/auth/server`) and route `false` to a blocked/suspended screen. This client check is **UX only** — it does **not** secure database access.
+- On app foreground, sign-in, and token refresh, clients **should** read their own `profiles.is_active` for **UX routing only** (matching the local `isUserProfileActive()` query in `apps/shell/lib/search.ts`, since `@campuz360/auth/server` does not export suspension helpers) and route `false` to a blocked/suspended screen. This client check does **not** secure database access.
 - **Timing caveat:** Existing RLS policies generally call `has_permission(auth.uid(), ...)`, which joins `profiles` with `pr.is_active = true`, so suspension and role changes take effect **immediately** for permission-gated RLS policies — even before the local baseline 1-hour JWT expiry (hosted `jwt_expiry` is unverified).
-- **Verified gap:** Self-scoped RLS policies that omit `is_active = true` remain reachable with an unexpired JWT until Supabase Auth ban/revocation or expiry. Client-side `is_active` checks alone cannot block direct PostgREST requests from a suspended user; server-side Auth revocation/ban and active-user RLS checks are required in future hardening. See [Mobile API matrix](./mobile-api-matrix.md#3-verified-existing-issues-vs-future-hardening).
+- **Verified gap:** Self-scoped RLS policies that omit `is_active = true` — including `profiles_update_own` in `20261114165636_0001_nexus_identity.sql` — remain reachable with an unexpired JWT until Supabase Auth ban/revocation or expiry. Client-side `is_active` checks alone cannot block direct PostgREST requests from a suspended user; RLS / `has_permission(auth.uid(), ...)` and server-side Auth revocation/ban remain the security boundary. See [Mobile API matrix](./mobile-api-matrix.md#3-verified-existing-issues-vs-future-hardening).
 
 ## 4. Web coexistence
 
 - Web apps continue using cookie-based SSR sessions via `@campuz360/auth/server`, `@campuz360/auth/client`, and `@campuz360/auth/middleware` (`updateSession`).
-- Shell rewrites in `apps/shell/next.config.ts` (`/nexus`, `/flow`, `/connect`, `/sphere`, `/residence`, `/pulse`), `shellSignOut()`, and `/nexus/suspended` remain unchanged.
+- Shell rewrites in `apps/shell/next.config.ts` (`/nexus`, `/flow`, `/connect`, `/sphere`, `/residence`, `/pulse`) and `shellSignOut()` remain unchanged.
 - Mobile clients talk directly to the Supabase project URL (and future versioned BFF endpoints, if added) — not through Shell HTML routes or cookie jars.
 
 ## 5. Open decisions before mobile implementation
