@@ -1,5 +1,7 @@
-import { createClient } from '@campuz360/auth/server';
-import { requireActivePermission } from '../../../lib/access';
+import { redirect } from 'next/navigation';
+import { getUserPermissions } from '@campuz360/auth/server';
+import { requireActiveUser } from '../../../lib/access';
+import { requireAdminCapability } from '../../../lib/admin-grants-server';
 import { loadCampusInboxPreview } from '../../../lib/inbox-preview';
 import { nexusNav } from '../../../lib/nav';
 import { Button, CampusFlashToasts, Card, DialogFormFooter, FormModal, Input, Label, ListPagination, ListToolbar, ModuleChrome, PageIntro, Select, listRange, parseListQuery } from '@campuz360/ui';
@@ -13,7 +15,10 @@ interface OrgsPageProps {
 }
 
 export default async function OrgsPage({ searchParams }: OrgsPageProps) {
-  const { user, permissions } = await requireActivePermission('nexus.admin');
+  const user = await requireActiveUser();
+  const auth = await requireAdminCapability('manage_organisation');
+  if (!auth.ok) redirect(auth.status === 401 ? '/login' : '/');
+  const permissions = await getUserPermissions(user.id);
 
   const params = (await searchParams) ?? {};
   const { error, success } = params;
@@ -21,15 +26,14 @@ export default async function OrgsPage({ searchParams }: OrgsPageProps) {
   const errorMessage = getOrgErrorMessage(error);
   const successMessage = getOrgSuccessMessage(success);
 
-  const supabase = await createClient();
   const [{ data: orgRows }, { data: profileRows }] = await Promise.all([
-    supabase
+    auth.supabase
       .from('org_units')
       .select(
         'id, name, parent_id, created_at, org_memberships(id, user_id, created_at, profiles(id, display_name, email))',
       )
       .order('name'),
-    supabase.from('profiles').select('id, display_name, email').order('display_name').limit(100),
+    auth.supabase.from('profiles').select('id, display_name, email').order('display_name').limit(100),
   ]);
 
   const orgs = (orgRows ?? []) as OrgUnitRecord[];
@@ -48,7 +52,7 @@ export default async function OrgsPage({ searchParams }: OrgsPageProps) {
       color="#00b3ee"
       homeHref="/nexus"
       currentPath="/nexus/admin/orgs"
-      nav={nexusNav(permissions)}
+      nav={nexusNav(permissions, auth.capabilities)}
       permissions={permissions}
       {...inbox}
     >

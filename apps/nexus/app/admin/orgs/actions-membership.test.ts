@@ -2,19 +2,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { expectRedirect, makeForm, RedirectSignal, TEST_IDS } from './actions-test-utils';
 
 const mocks = vi.hoisted(() => ({
-  getUser: vi.fn(),
-  userHasPermission: vi.fn(),
-  createClient: vi.fn(),
+  requireAdminCapability: vi.fn(),
   revalidatePath: vi.fn(),
   redirect: vi.fn((url: string) => {
     throw new RedirectSignal(url);
   }),
 }));
 
-vi.mock('@campuz360/auth/server', () => ({
-  getUser: mocks.getUser,
-  userHasPermission: mocks.userHasPermission,
-  createClient: mocks.createClient,
+vi.mock('../../../lib/admin-grants-server', () => ({
+  requireAdminCapability: mocks.requireAdminCapability,
 }));
 vi.mock('next/cache', () => ({ revalidatePath: mocks.revalidatePath }));
 vi.mock('next/navigation', () => ({ redirect: mocks.redirect }));
@@ -23,12 +19,21 @@ import { assignMemberAction, removeMemberAction } from './actions';
 
 describe('org membership server actions', () => {
   const auditInsert = vi.fn();
+  const mockDb = (from: (table: string) => unknown) => {
+    mocks.requireAdminCapability.mockResolvedValue({
+      ok: true,
+      user: { id: TEST_IDS.admin },
+      supabase: { from },
+      capabilities: ['manage_organisation'],
+    });
+  };
 
   beforeEach(() => {
     vi.clearAllMocks();
     auditInsert.mockResolvedValue({ error: null });
-    mocks.getUser.mockResolvedValue({ id: TEST_IDS.admin });
-    mocks.userHasPermission.mockResolvedValue(true);
+    mockDb(() => {
+      throw new Error('Unexpected DB call');
+    });
   });
 
   it('assigns a member and surfaces duplicate membership errors (23505)', async () => {
@@ -36,10 +41,9 @@ describe('org membership server actions', () => {
       .fn()
       .mockResolvedValueOnce({ error: null })
       .mockResolvedValueOnce({ error: { code: '23505', message: 'duplicate key value' } });
-    mocks.createClient.mockResolvedValue({
-      from: (table: string) =>
-        table === 'org_memberships' ? { insert: insertMembership } : { insert: auditInsert },
-    });
+    mockDb((table: string) =>
+      table === 'org_memberships' ? { insert: insertMembership } : { insert: auditInsert },
+    );
 
     await expectRedirect(
       assignMemberAction(makeForm({ orgId: TEST_IDS.org, userId: TEST_IDS.user })),
@@ -65,12 +69,11 @@ describe('org membership server actions', () => {
       .fn()
       .mockResolvedValueOnce({ data: { id: TEST_IDS.org }, error: null })
       .mockResolvedValueOnce({ data: null, error: null });
-    mocks.createClient.mockResolvedValue({
-      from: (table: string) =>
-        table === 'org_memberships'
-          ? { insert: insertMembership }
-          : { select: () => ({ eq: () => ({ maybeSingle: maybeSingleOrg }) }) },
-    });
+    mockDb((table: string) =>
+      table === 'org_memberships'
+        ? { insert: insertMembership }
+        : { select: () => ({ eq: () => ({ maybeSingle: maybeSingleOrg }) }) },
+    );
 
     await expectRedirect(
       assignMemberAction(makeForm({ orgId: TEST_IDS.org, userId: TEST_IDS.user })),
@@ -89,10 +92,9 @@ describe('org membership server actions', () => {
       .mockResolvedValueOnce({ data: null, error: null });
     const eqOrg = vi.fn(() => ({ select: () => ({ maybeSingle: maybeSingleDelete }) }));
     const eqId = vi.fn(() => ({ eq: eqOrg }));
-    mocks.createClient.mockResolvedValue({
-      from: (table: string) =>
-        table === 'org_memberships' ? { delete: () => ({ eq: eqId }) } : { insert: auditInsert },
-    });
+    mockDb((table: string) =>
+      table === 'org_memberships' ? { delete: () => ({ eq: eqId }) } : { insert: auditInsert },
+    );
 
     await expectRedirect(
       removeMemberAction(makeForm({ membershipId: TEST_IDS.membership, orgId: TEST_IDS.org })),

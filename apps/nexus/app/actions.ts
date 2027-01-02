@@ -7,7 +7,8 @@ import { profileUpdateSchema } from '@campuz360/contracts';
 import { shellUrl } from '@campuz360/auth';
 import { createClient } from '@campuz360/auth/server';
 import { campusFail, campusNowIso, campusOk } from '@campuz360/ui';
-import { getActiveAdminForAction, getActiveUserForAction, isUserActive } from '../lib/access';
+import { getActiveUserForAction, isUserActive } from '../lib/access';
+import { requireAdminCapability } from '../lib/admin-grants-server';
 import {
   buildLoginFeedbackUrl,
   mapAuthErrorCode,
@@ -102,13 +103,23 @@ export async function updateProfileAction(formData: FormData) {
 }
 
 export async function assignRoleAction(formData: FormData) {
-  const admin = await getActiveAdminForAction();
-  if (!admin) return campusFail('Not allowed', 'Only active Nexus admins can grant roles.');
-  const { user, supabase } = admin;
+  const auth = await requireAdminCapability(['assign_roles', 'manage_admins']);
+  if (!auth.ok) {
+    return campusFail('Not allowed', 'Only active admins with assign_roles or manage_admins can grant roles.');
+  }
+  const { user, supabase, capabilities } = auth;
 
-  const targetId = String(formData.get('userId'));
-  const roleId = String(formData.get('roleId'));
+  const targetId = String(formData.get('userId') ?? '');
+  const roleId = String(formData.get('roleId') ?? '');
   const moduleScope = String(formData.get('moduleScope') || '') || null;
+  if (!z.string().uuid().safeParse(targetId).success || !z.string().uuid().safeParse(roleId).success) {
+    return campusFail('Could not grant role', 'Choose a valid user and role.');
+  }
+
+  const { data: role } = await supabase.from('roles').select('key').eq('id', roleId).maybeSingle();
+  if (role?.key === 'platform_admin' && !capabilities.includes('manage_admins')) {
+    return campusFail('Not allowed', 'Global manage_admins capability is required to assign platform_admin.');
+  }
 
   const { error } = await supabase.from('user_roles').insert({
     user_id: targetId,
@@ -117,7 +128,7 @@ export async function assignRoleAction(formData: FormData) {
   });
   if (error) return campusFail('Could not grant role', 'Please try again in a moment.');
 
-  await supabase.from('audit_events').insert({
+  const { error: auditError } = await supabase.from('audit_events').insert({
     actor_id: user.id,
     target_id: targetId,
     action: 'role.grant',
@@ -125,15 +136,21 @@ export async function assignRoleAction(formData: FormData) {
   });
   revalidatePath('/nexus/directory');
   revalidatePath('/nexus/admin/roles');
+  if (auditError) {
+    return campusOk('Role granted', {
+      tone: 'warning',
+      description: 'The role was granted, but the audit entry could not be recorded.',
+    });
+  }
   return campusOk('Role granted', { description: 'The directory and role list are updated.' });
 }
 
 const suspendUserSchema = z.object({ userId: z.string().uuid() });
 
 export async function suspendUserAction(formData: FormData) {
-  const admin = await getActiveAdminForAction();
-  if (!admin) return campusFail('Not allowed', 'Only active Nexus admins can suspend accounts.');
-  const { user, supabase } = admin;
+  const auth = await requireAdminCapability('manage_users');
+  if (!auth.ok) return campusFail('Not allowed', 'Only active admins with manage_users can suspend accounts.');
+  const { user, supabase } = auth;
   const parsed = suspendUserSchema.safeParse({ userId: formData.get('userId') });
   if (!parsed.success || parsed.data.userId === user.id) {
     return campusFail('Could not suspend account');
@@ -144,7 +161,15 @@ export async function suspendUserAction(formData: FormData) {
     .from('profiles')
     .update({ is_active: false })
     .eq('id', targetId);
-  if (updateError) return campusFail('Could not suspend account');
+  if (updateError) {
+    if (updateError.code === 'P0001') {
+      return campusFail(
+        'Cannot suspend the final active administrator',
+        'Grant manage_admins to another active account first.',
+      );
+    }
+    return campusFail('Could not suspend account');
+  }
 
   const { error: auditError } = await supabase.from('audit_events').insert({
     actor_id: user.id,

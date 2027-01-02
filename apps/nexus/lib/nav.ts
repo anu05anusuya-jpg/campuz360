@@ -9,18 +9,18 @@ export const NEXUS_BASE_NAV: ModuleNavItem[] = [
   { href: '/nexus/directory', label: 'Directory' },
 ];
 
-export function nexusNav(permissions: string[]): ModuleNavItem[] {
-  const isAdmin = permissions.includes('nexus.admin');
-  const canAudit = isAdmin || permissions.includes('nexus.audit');
+export function nexusNav(permissions: string[] = [], adminCapabilities: string[] = []): ModuleNavItem[] {
+  const canManageAdmins = adminCapabilities.includes('manage_admins');
+  const canViewRoles = canManageAdmins || adminCapabilities.includes('assign_roles');
+  const canManageOrgs = adminCapabilities.includes('manage_organisation');
+  const canAudit = canManageAdmins || adminCapabilities.includes('view_security_audit');
+  void permissions;
 
   return [
     ...NEXUS_BASE_NAV,
-    ...(isAdmin
-      ? [
-          { href: '/nexus/admin/roles', label: 'Roles' },
-          { href: '/nexus/admin/orgs', label: 'Orgs' },
-        ]
-      : []),
+    ...(canViewRoles ? [{ href: '/nexus/admin/roles', label: 'Roles' }] : []),
+    ...(canManageOrgs ? [{ href: '/nexus/admin/orgs', label: 'Orgs' }] : []),
+    ...(canManageAdmins ? [{ href: '/nexus/admin/administrators', label: 'Administrators' }] : []),
     ...(canAudit ? [{ href: '/nexus/admin/audit', label: 'Audit' }] : []),
   ];
 }

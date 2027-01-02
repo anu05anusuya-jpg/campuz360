@@ -1,112 +1,116 @@
 # First platform administrator (operator runbook)
 
 > [!CAUTION] Privileged operation
-> For the designated platform operator only. This grants full platform administration in the selected Supabase environment. Verify the project and account before running it. Use Supabase Studio's SQL Editor while signed in as a trusted project administrator. Never put a `service_role` key in the browser, app configuration, source control, or this runbook; the browser does not need one.
+> For the designated platform operator only. This grants full Campuz Admin capabilities in the selected Supabase environment. Verify the project and account before running it. Use Supabase Studio's SQL Editor while signed in as a trusted project administrator. Never put a `service_role` key in the browser, app configuration, source control, or this runbook.
 
-Use this one-time MVP procedure after the Nexus identity migrations and role seeds have been applied. It promotes an existing account; it does not create a user or a bootstrap RPC.
+AUT-05 separates privileged Campuz Admin capabilities from `public.user_roles`. All privileged Nexus administration (`/nexus/directory` admin controls, `/nexus/admin/roles`, `/nexus/admin/orgs`, `/nexus/admin/administrators`, `/nexus/admin/audit`, and `/nexus/api/admin/*`) requires explicit active grants in `public.admin_permission_grants`:
 
-## 1. Create or identify the account
+- `manage_admins`
+- `manage_users`
+- `assign_roles`
+- `manage_organisation`
+- `view_security_audit`
 
-Have the intended person sign up through the normal Nexus flow. If the project requires email confirmation, confirm the account first.
+> [!WARNING] Legacy `platform_admin` role is NOT sufficient
+> Granting `platform_admin` in `public.user_roles` (the pre-AUT-05 procedure) **does not** grant access to AUT-05 Nexus admin pages, Server Actions, API routes, or RLS-protected admin tables. Use the one-time AUT-05 bootstrap procedure below as the authoritative setup path.
 
-In the Supabase dashboard for the correct environment, open **Authentication → Users**. Find the account by its expected email address and copy its **User UID**. Verify the email and environment with the person before continuing. Do not guess, reuse a UUID from another environment, or commit a real UUID to the repository.
+## 1. Migration ordering
 
-## 2. Verify the target and role
+Apply migrations strictly in timestamp order before bootstrapping:
 
-In that same project's SQL Editor, replace `<USER_UUID>` below with the copied UUID. Run this check and confirm it returns exactly the intended account:
+1. Baseline identity & module migrations (`20261114*` through `20261228*`)
+2. `20270102124500_nexus_admin_grants.sql` — creates `admin_permission_grants`, `admin_bootstrap_state`, RLS, and RPCs
+3. `20270102133000_nexus_admin_rls_enforcement.sql` — replaces legacy `nexus.admin`/`nexus.audit` RLS policies, protects the final active global `manage_admins` holder from suspension, and guards `platform_admin` role assignments
+4. `20270102134000_nexus_admin_security_hardening.sql` — enforces active caller profile on `bootstrap_initial_admin`, blocks direct forgery of `admin.*` audit actions, and prevents `p_meta` from overwriting `resource` in `log_admin_security_read`
+
+Do **not** leave `20270102133000` applied without immediately completing Step 2 below, or existing admins will have no active `admin_permission_grants` rows.
+
+## 2. Authoritative one-time bootstrap procedure
+
+1. **Create or identify the target account**: Have the intended administrator sign up through Nexus and confirm email if required. Verify the exact email and **User UID** in Supabase **Authentication → Users**. Verify the account is active:
 
 ```sql
-select id, email
-from auth.users
+select id, email, is_active
+from public.profiles
 where id = '<USER_UUID>'::uuid;
 ```
 
-Confirm the seeded role exists:
+2. **Generate and configure a server-only bootstrap secret**: Generate at least 32 random bytes (e.g. `openssl rand -hex 32`) and set `ADMIN_BOOTSTRAP_SECRET` as a **server-only** environment variable on the Nexus deployment. Never prefix it with `NEXT_PUBLIC_`, commit it, or share it with client code.
+
+3. **Store only the SHA-256 hex digest in the database**: In Supabase Studio's trusted SQL Editor, run:
 
 ```sql
-select id, key
-from public.roles
-where key = 'platform_admin';
+update public.admin_bootstrap_state
+set secret_hash = encode(extensions.digest(convert_to('<BOOTSTRAP_SECRET>', 'utf8'), 'sha256'), 'hex'),
+    updated_at = now()
+where id = 1 and completed_at is null;
 ```
 
-Each query must return exactly one row. If either returns no row, or the account is not the intended person, stop and resolve that before granting access.
+4. **Execute bootstrap once**: Sign in to Nexus with an active account and call `POST /nexus/api/admin/bootstrap` with header `x-bootstrap-secret: <BOOTSTRAP_SECRET>` and JSON body:
 
-For a fresh signup, check its current assignments; the expected result before promotion is only `user`:
+```json
+{
+  "targetUserId": "<USER_UUID>",
+  "reason": "Initial platform administrator bootstrap"
+}
+```
+
+On success (`200`), all five capabilities are inserted into `public.admin_permission_grants`, `completed_at` is set, `secret_hash` is cleared to `null`, and `admin.bootstrap` is recorded in `public.audit_events`. Any replay returns `409 Conflict` or `403 Forbidden`.
+
+5. **Verify access and disable bootstrap env**:
+   - Confirm the target account can open `/nexus/admin/administrators`, `/nexus/admin/roles`, `/nexus/admin/orgs`, `/nexus/admin/audit`, and `/nexus/directory` admin controls.
+   - Immediately remove `ADMIN_BOOTSTRAP_SECRET` from the Nexus deployment environment (returns `404` when unset).
+
+> [!IMPORTANT] Architectural decision on `bootstrap_initial_admin`
+> Because Nexus intentionally avoids a `SUPABASE_SERVICE_ROLE_KEY` client, `EXECUTE` on `public.bootstrap_initial_admin` remains granted to `authenticated` (revoked from `public` and `anon`). The API route performs constant-time `timingSafeEqual` verification, **but that check does not protect direct PostgREST RPC calls** — the database function enforces an active caller profile (`profiles.is_active = true`), SHA-256 hash equality (`<>`), advisory locks, one-time `completed_at` lock, and wipes `secret_hash` on completion. Moving `EXECUTE` to `service_role` only requires a mentor-approved server-only privileged client.
+
+## 3. Emergency last-admin recovery (break-glass)
+
+Both `revoke_admin_capability` and `protect_profile_is_active()` atomically prevent revoking or suspending the final active global `manage_admins` holder under `pg_advisory_xact_lock`. If the final administrator still loses access (for example, account deletion, external lockout, or departure), a trusted Supabase project operator restores access in the SQL Editor:
 
 ```sql
-select r.key
-from public.user_roles ur
-join public.roles r on r.id = ur.role_id
-where ur.user_id = '<USER_UUID>'::uuid;
+insert into public.admin_permission_grants (
+  grantor_id, grantee_id, capability, campus_scope, reason, metadata
+) values (
+  null, '<RECOVERY_USER_UUID>'::uuid, 'manage_admins', null,
+  'Break-glass recovery: <INCIDENT_TICKET>',
+  jsonb_build_object('source', 'break_glass_sql_editor')
+);
+
+insert into public.audit_events (actor_id, target_id, action, meta)
+values (
+  null, '<RECOVERY_USER_UUID>'::uuid, 'admin.grant',
+  jsonb_build_object(
+    'capability', 'manage_admins',
+    'source', 'break_glass_sql_editor',
+    'reason', 'Break-glass recovery: <INCIDENT_TICKET>'
+  )
+);
 ```
 
-If a fresh account already has another role, verify why before proceeding.
+Verify the recovered account is active (`profiles.is_active = true`) and then grant any remaining capabilities (`manage_users`, `assign_roles`, `manage_organisation`, `view_security_audit`) through `/nexus/admin/administrators` or follow-up peer-reviewed grants.
 
-## 3. Grant `platform_admin`
+## 4. Safe backout & recovery considerations
 
-Replace `<USER_UUID>` with the same verified UUID and run this statement in the trusted SQL Editor:
+- **Do not** disable RLS, drop `protect_profile_is_active()`, drop `trg_protect_platform_admin_role_assignment`, or restore blanket `nexus.admin` write access as a quick rollback — that re-introduces privilege escalation and last-admin lockout risks.
+- If a bad deployment occurs after migrating:
+  - Prefer **forward fixes** (a new migration) and keep `public.admin_permission_grants` + RLS enabled.
+  - If all active admins are mistakenly revoked or suspended, use the break-glass SQL procedure in Section 3 with a ticket reference and verify `audit_events` captures the recovery.
+  - If bootstrap failed mid-setup before `completed_at` was set, verify `select completed_at, secret_hash is not null as has_secret from public.admin_bootstrap_state where id = 1;` and rotate the secret before retrying. Never reuse a leaked bootstrap secret.
 
-```sql
-with target as (
-  select '<USER_UUID>'::uuid as user_id
-),
-admin_role as (
-  select id
-  from public.roles
-  where key = 'platform_admin'
-)
-insert into public.user_roles (user_id, role_id)
-select target.user_id, admin_role.id
-from target
-cross join admin_role
-where not exists (
-  select 1
-  from public.user_roles existing
-  where existing.user_id = target.user_id
-    and existing.role_id = admin_role.id
-    and existing.org_unit_id is null
-    and existing.module_scope is null
-)
-on conflict do nothing;
-```
+## 5. Legacy `platform_admin` role in `public.user_roles` (reference only)
 
-The assignment is global (no organization or module scope). The `NOT EXISTS` check makes rerunning the procedure safe: the scope columns are nullable, so the table's unique constraint alone does not reliably prevent duplicate global assignments.
+Pre-AUT-05 apps or older migrations may still inspect `public.roles.key = 'platform_admin'` in `public.user_roles`. Do **not** assume assigning it grants Nexus AUT-05 capabilities. In Nexus, only a global `manage_admins` holder (or trusted SQL Editor operator) can assign or remove `platform_admin` role rows.
 
-## 4. Verify the assignment and permissions
+## 6. MFA policy & compensating controls
 
-Replace `<USER_UUID>` with the verified UUID. Confirm the query returns exactly one row with `platform_admin`:
+- If an administrator has a verified MFA factor enrolled in Supabase Auth, `requireAdminCapability` enforces `aal2` on every privileged page, Server Action, and API route.
+- Where MFA enrollment UI is not yet enabled, compensating controls apply: fresh server-side `getUser()` and Postgres capability resolution on every request, no reliance on `user_metadata`, explicit confirmation plus required reason on every grant/revoke, self-grant block, atomic last-admin protection (revoke and suspend), capability-bound `audit_events` RLS blocking `admin.*` forgery, and single-use bootstrap locking.
 
-```sql
-select ur.user_id, u.email, r.key
-from public.user_roles ur
-join auth.users u on u.id = ur.user_id
-join public.roles r on r.id = ur.role_id
-where ur.user_id = '<USER_UUID>'::uuid
-  and r.key = 'platform_admin'
-  and ur.org_unit_id is null
-  and ur.module_scope is null;
-```
+## 7. Known separate cross-MFE issue (not changed by AUT-05)
 
-Confirm the seeded role includes the Nexus administrator and audit permissions:
+Baseline migration `20261114165636_0001_nexus_identity.sql` defines `profiles_select_authenticated` and `user_roles_select_authenticated` with `USING (true)`. Any authenticated user can query `profiles.email` and `user_roles` directly via PostgREST even though `/nexus/directory` hides them in the UI. Before tightening those policies:
 
-```sql
-select p.key
-from public.roles r
-join public.role_permissions rp on rp.role_id = r.id
-join public.permissions p on p.id = rp.permission_id
-where r.key = 'platform_admin'
-  and p.key in ('nexus.admin', 'nexus.audit')
-order by p.key;
-```
-
-This must return both `nexus.admin` and `nexus.audit`. If the assignment or permissions do not match, stop and have a project operator investigate; do not try to work around the result in the browser.
-
-## 5. Confirm Nexus access
-
-Ask the promoted person to sign out and back in, open Nexus **Directory**, and confirm they can grant an appropriate role to a test account. Also confirm they can open the audit view. If either check fails, recheck the project, user UUID, assignment, and seeded permissions before making another change.
-
-## Security notes
-
-- Run these statements only in the trusted Supabase administrative context described above. Do not run them from a browser console, client-side code, or an application request.
-- Do not add a service-role key to `.env.local`, `NEXT_PUBLIC_*`, the repository, or client bundles. This procedure requires no browser credential.
-- Keep `<USER_UUID>` as a placeholder in documentation. Verify the environment-specific UUID immediately before executing the grant.
+1. Audit all seven MFEs (`shell`, `nexus`, `flow`, `connect`, `sphere`, `residence`, `pulse`) for direct `profiles` and `user_roles` reads (for example author names, assignee pickers, inbox previews, and search).
+2. Agree with mentors on column-level separation or a public directory projection (`id`, `display_name`, `is_active`) vs admin-only `email` and role visibility.
+3. Ship the change in a dedicated cross-MFE migration with integration tests across all apps.

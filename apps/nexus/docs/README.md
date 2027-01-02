@@ -20,7 +20,7 @@ Campuz360 is seven Next.js vertical MFEs composed by **Shell rewrites** (not Mod
 | Identity dashboard | [`app/page.tsx`](../app/page.tsx) |
 | Profile | [`app/profile/page.tsx`](../app/profile/page.tsx) |
 | Directory + grant/suspend | [`app/directory/page.tsx`](../app/directory/page.tsx) |
-| Roles / orgs / audit admin | [`app/admin/*`](../app/admin) |
+| Roles / orgs / admins / audit | [`app/admin/*`](../app/admin) |
 | Schema + RLS | [`supabase/migrations/*nexus_identity*`](../../../supabase/migrations) |
 
 ## Public routes (via Shell)
@@ -35,6 +35,7 @@ Campuz360 is seven Next.js vertical MFEs composed by **Shell rewrites** (not Mod
 | `/nexus/directory` | Table of campus users with search, status filter, and column sort; admins open **Grant role**, and can suspend |
 | `/nexus/admin/roles` | Role → permission matrix (read) |
 | `/nexus/admin/orgs` | Org units; **Create unit** and **Assign member** open those forms |
+| `/nexus/admin/administrators` | Manage granular Campuz Admin capability grants (`manage_admins`) separately from academic roles |
 | `/nexus/admin/audit` | Sensitive action log |
 
 > [!NOTE] basePath
@@ -47,6 +48,8 @@ Campuz360 is seven Next.js vertical MFEs composed by **Shell rewrites** (not Mod
 | `profiles` | 1:1 with `auth.users`; `is_active` for suspension |
 | `roles` / `permissions` / `role_permissions` | RBAC catalog |
 | `user_roles` | Grants (optional `module_scope`, `org_unit_id`) |
+| `admin_permission_grants` | Separate privileged admin capabilities (`manage_admins`, `manage_users`, `assign_roles`, `manage_organisation`, `view_security_audit`) with validity window, scope, reason, and revocation metadata |
+| `admin_bootstrap_state` | Single-row lock storing the one-time bootstrap SHA-256 secret hash and completion state (no client access) |
 | `org_units` / `org_memberships` | Campus structure |
 | `audit_events` | Grants, suspensions, etc. |
 | Storage bucket `avatars` | Ready for avatar uploads (UI may still be thin) |

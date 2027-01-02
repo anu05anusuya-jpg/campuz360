@@ -32,6 +32,10 @@ export interface FormattedAuditEvent {
 const ACTION_META: Record<string, { label: string; tone: AuditTone }> = {
   'role.grant': { label: 'Role granted', tone: 'success' },
   'user.suspend': { label: 'User suspended', tone: 'warn' },
+  'admin.grant': { label: 'Admin capability granted', tone: 'accent' },
+  'admin.revoke': { label: 'Admin capability revoked', tone: 'warn' },
+  'admin.bootstrap': { label: 'Initial admin bootstrapped', tone: 'accent' },
+  'admin.security.read': { label: 'Security config viewed', tone: 'default' },
 };
 
 /** Map raw action keys to readable labels and badge tones. */

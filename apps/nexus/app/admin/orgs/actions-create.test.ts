@@ -2,19 +2,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { expectRedirect, makeForm, RedirectSignal, TEST_IDS } from './actions-test-utils';
 
 const mocks = vi.hoisted(() => ({
-  getUser: vi.fn(),
-  userHasPermission: vi.fn(),
-  createClient: vi.fn(),
+  requireAdminCapability: vi.fn(),
   revalidatePath: vi.fn(),
   redirect: vi.fn((url: string) => {
     throw new RedirectSignal(url);
   }),
 }));
 
-vi.mock('@campuz360/auth/server', () => ({
-  getUser: mocks.getUser,
-  userHasPermission: mocks.userHasPermission,
-  createClient: mocks.createClient,
+vi.mock('../../../lib/admin-grants-server', () => ({
+  requireAdminCapability: mocks.requireAdminCapability,
 }));
 vi.mock('next/cache', () => ({ revalidatePath: mocks.revalidatePath }));
 vi.mock('next/navigation', () => ({ redirect: mocks.redirect }));
@@ -23,44 +19,49 @@ import { assignMemberAction, createOrgAction, removeMemberAction } from './actio
 
 describe('org admin auth guards and createOrgAction', () => {
   const auditInsert = vi.fn();
+  const mockDb = (from: (table: string) => unknown) => {
+    mocks.requireAdminCapability.mockResolvedValue({
+      ok: true,
+      user: { id: TEST_IDS.admin },
+      supabase: { from },
+      capabilities: ['manage_organisation'],
+    });
+  };
 
   beforeEach(() => {
     vi.clearAllMocks();
     auditInsert.mockResolvedValue({ error: null });
-    mocks.getUser.mockResolvedValue({ id: TEST_IDS.admin });
-    mocks.userHasPermission.mockResolvedValue(true);
+    mockDb(() => {
+      throw new Error('Unexpected DB call');
+    });
   });
 
   it('redirects unauthenticated users to /login without touching the database', async () => {
-    mocks.getUser.mockResolvedValue(null);
+    mocks.requireAdminCapability.mockResolvedValue({ ok: false, status: 401, error: 'Auth required' });
     await expectRedirect(createOrgAction(makeForm({ name: 'Physics' })), '/login');
     await expectRedirect(assignMemberAction(makeForm({ orgId: TEST_IDS.org, userId: TEST_IDS.user })), '/login');
     await expectRedirect(
       removeMemberAction(makeForm({ membershipId: TEST_IDS.membership, orgId: TEST_IDS.org })),
       '/login',
     );
-    expect(mocks.createClient).not.toHaveBeenCalled();
   });
 
-  it('redirects non-admin users to / without touching the database', async () => {
-    mocks.userHasPermission.mockResolvedValue(false);
+  it('redirects callers without manage_organisation to / without touching the database', async () => {
+    mocks.requireAdminCapability.mockResolvedValue({ ok: false, status: 403, error: 'Forbidden' });
     await expectRedirect(createOrgAction(makeForm({ name: 'Physics' })), '/');
     await expectRedirect(assignMemberAction(makeForm({ orgId: TEST_IDS.org, userId: TEST_IDS.user })), '/');
     await expectRedirect(
       removeMemberAction(makeForm({ membershipId: TEST_IDS.membership, orgId: TEST_IDS.org })),
       '/',
     );
-    expect(mocks.createClient).not.toHaveBeenCalled();
+    expect(mocks.requireAdminCapability).toHaveBeenCalledWith('manage_organisation');
   });
 
   it('creates a root unit and ignores any client-supplied actorId', async () => {
     const insertOrg = vi.fn(() => ({
       select: () => ({ single: vi.fn().mockResolvedValue({ data: { id: TEST_IDS.org }, error: null }) }),
     }));
-    mocks.createClient.mockResolvedValue({
-      from: (table: string) =>
-        table === 'org_units' ? { insert: insertOrg } : { insert: auditInsert },
-    });
+    mockDb((table: string) => (table === 'org_units' ? { insert: insertOrg } : { insert: auditInsert }));
 
     await expectRedirect(
       createOrgAction(makeForm({ name: '  Engineering  ', parentId: '', actorId: TEST_IDS.spoofedActor })),
@@ -84,12 +85,11 @@ describe('org admin auth guards and createOrgAction', () => {
       .fn()
       .mockResolvedValueOnce({ data: { id: TEST_IDS.parent }, error: null })
       .mockResolvedValueOnce({ data: null, error: null });
-    mocks.createClient.mockResolvedValue({
-      from: (table: string) =>
-        table === 'org_units'
-          ? { select: () => ({ eq: () => ({ maybeSingle: maybeSingleParent }) }), insert: insertOrg }
-          : { insert: auditInsert },
-    });
+    mockDb((table: string) =>
+      table === 'org_units'
+        ? { select: () => ({ eq: () => ({ maybeSingle: maybeSingleParent }) }), insert: insertOrg }
+        : { insert: auditInsert },
+    );
 
     await expectRedirect(
       createOrgAction(makeForm({ name: 'Computer Science', parentId: TEST_IDS.parent })),
@@ -110,7 +110,6 @@ describe('org admin auth guards and createOrgAction', () => {
       createOrgAction(makeForm({ name: 'Valid Name', parentId: 'bad-id' })),
       '/admin/orgs?error=invalid_parent',
     );
-    expect(mocks.createClient).not.toHaveBeenCalled();
   });
 
   it('maps Postgres permission denied (42501) to permission_denied', async () => {
@@ -120,12 +119,28 @@ describe('org admin auth guards and createOrgAction', () => {
         single: vi.fn().mockResolvedValue({ data: null, error: { code: '42501', message: 'permission denied' } }),
       }),
     }));
-    mocks.createClient.mockResolvedValue({ from: () => ({ insert: insertOrg }) });
+    mockDb(() => ({ insert: insertOrg }));
 
     await expectRedirect(
       createOrgAction(makeForm({ name: 'Engineering', parentId: '' })),
       '/admin/orgs?error=permission_denied',
     );
+    errSpy.mockRestore();
+  });
+
+  it('redirects to audit_failed and revalidates when audit insert fails after org creation', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const insertOrg = vi.fn(() => ({
+      select: () => ({ single: vi.fn().mockResolvedValue({ data: { id: TEST_IDS.org }, error: null }) }),
+    }));
+    auditInsert.mockResolvedValueOnce({ error: { code: '42501' } });
+    mockDb((table: string) => (table === 'org_units' ? { insert: insertOrg } : { insert: auditInsert }));
+
+    await expectRedirect(
+      createOrgAction(makeForm({ name: 'Engineering', parentId: '' })),
+      '/admin/orgs?error=audit_failed',
+    );
+    expect(mocks.revalidatePath).toHaveBeenCalledWith('/nexus/admin/orgs');
     errSpy.mockRestore();
   });
 });

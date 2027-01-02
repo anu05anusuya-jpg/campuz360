@@ -1,18 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { revalidatePathMock, getUserMock, createClientMock } = vi.hoisted(() => ({
+const { revalidatePathMock, requireAdminCapabilityMock } = vi.hoisted(() => ({
   revalidatePathMock: vi.fn(),
-  getUserMock: vi.fn(),
-  createClientMock: vi.fn(),
+  requireAdminCapabilityMock: vi.fn(),
 }));
 
 vi.mock('next/cache', () => ({
   revalidatePath: revalidatePathMock,
 }));
 
-vi.mock('@campuz360/auth/server', () => ({
-  getUser: getUserMock,
-  createClient: createClientMock,
+vi.mock('../../lib/admin-grants-server', () => ({
+  requireAdminCapability: requireAdminCapabilityMock,
 }));
 
 import { unsuspendUserAction } from './actions';
@@ -27,17 +25,16 @@ function makeFormData(userId?: string): FormData {
 }
 
 function makeSupabaseMock({
-  hasPermission = true,
   updatedRow = { id: TARGET_ID } as { id: string } | null,
   updateError = null as { message: string } | null,
+  auditError = null as { message: string } | null,
 } = {}) {
-  const rpc = vi.fn().mockResolvedValue({ data: hasPermission, error: null });
   const maybeSingle = vi.fn().mockResolvedValue({ data: updatedRow, error: updateError });
   const select = vi.fn().mockReturnValue({ maybeSingle });
   const eqIsActive = vi.fn().mockReturnValue({ select });
   const eqId = vi.fn().mockReturnValue({ eq: eqIsActive });
   const update = vi.fn().mockReturnValue({ eq: eqId });
-  const insert = vi.fn().mockResolvedValue({ error: null });
+  const insert = vi.fn().mockResolvedValue({ error: auditError });
 
   const from = vi.fn((table: string) => {
     if (table === 'profiles') return { update };
@@ -46,8 +43,8 @@ function makeSupabaseMock({
   });
 
   return {
-    client: { rpc, from },
-    spies: { rpc, from, update, eqId, eqIsActive, select, maybeSingle, insert },
+    client: { from },
+    spies: { from, update, eqId, eqIsActive, select, maybeSingle, insert },
   };
 }
 
@@ -56,17 +53,18 @@ describe('unsuspendUserAction', () => {
     vi.clearAllMocks();
   });
 
-  it('unsuspends a suspended user when called by an active nexus.admin', async () => {
-    const { client, spies } = makeSupabaseMock({ hasPermission: true, updatedRow: { id: TARGET_ID } });
-    getUserMock.mockResolvedValue({ id: ADMIN_ID });
-    createClientMock.mockResolvedValue(client);
+  it('unsuspends a suspended user when called by an active manage_users admin', async () => {
+    const { client, spies } = makeSupabaseMock({ updatedRow: { id: TARGET_ID } });
+    requireAdminCapabilityMock.mockResolvedValue({
+      ok: true,
+      user: { id: ADMIN_ID },
+      supabase: client,
+      capabilities: ['manage_users'],
+    });
 
     await unsuspendUserAction(makeFormData(TARGET_ID));
 
-    expect(spies.rpc).toHaveBeenCalledWith('has_permission', {
-      p_user_id: ADMIN_ID,
-      p_permission: 'nexus.admin',
-    });
+    expect(requireAdminCapabilityMock).toHaveBeenCalledWith('manage_users');
     expect(spies.from).toHaveBeenCalledWith('profiles');
     expect(spies.from).not.toHaveBeenCalledWith('user_roles');
     expect(spies.update).toHaveBeenCalledWith({
@@ -85,75 +83,77 @@ describe('unsuspendUserAction', () => {
     expect(revalidatePathMock).toHaveBeenCalledWith('/');
   });
 
-  it('blocks non-admin callers without updating profiles or recording an audit event', async () => {
-    const { client, spies } = makeSupabaseMock({ hasPermission: false });
-    getUserMock.mockResolvedValue({ id: ADMIN_ID });
-    createClientMock.mockResolvedValue(client);
-
-    await unsuspendUserAction(makeFormData(TARGET_ID));
-
-    expect(spies.rpc).toHaveBeenCalledWith('has_permission', {
-      p_user_id: ADMIN_ID,
-      p_permission: 'nexus.admin',
+  it('blocks callers without manage_users (including legacy nexus.admin)', async () => {
+    requireAdminCapabilityMock.mockResolvedValue({
+      ok: false,
+      status: 403,
+      error: 'Insufficient administrator capability.',
     });
-    expect(spies.update).not.toHaveBeenCalled();
-    expect(spies.insert).not.toHaveBeenCalled();
+
+    const result = await unsuspendUserAction(makeFormData(TARGET_ID));
+
+    expect(result).toMatchObject({ ok: false });
+    expect(requireAdminCapabilityMock).toHaveBeenCalledWith('manage_users');
     expect(revalidatePathMock).not.toHaveBeenCalled();
   });
 
-  it('blocks suspended admin callers when has_permission returns false', async () => {
-    const { client, spies } = makeSupabaseMock({ hasPermission: false });
-    getUserMock.mockResolvedValue({ id: ADMIN_ID });
-    createClientMock.mockResolvedValue(client);
+  it('blocks suspended admin callers when requireAdminCapability returns 401', async () => {
+    requireAdminCapabilityMock.mockResolvedValue({
+      ok: false,
+      status: 401,
+      error: 'Authentication required for an active account.',
+    });
 
-    await unsuspendUserAction(makeFormData(TARGET_ID));
+    const result = await unsuspendUserAction(makeFormData(TARGET_ID));
 
-    expect(spies.update).not.toHaveBeenCalled();
-    expect(spies.insert).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ ok: false, title: 'Sign in required' });
     expect(revalidatePathMock).not.toHaveBeenCalled();
   });
 
-  it('prevents self-unsuspend even when has_permission would return true', async () => {
-    const { client, spies } = makeSupabaseMock({ hasPermission: true });
-    getUserMock.mockResolvedValue({ id: TARGET_ID });
-    createClientMock.mockResolvedValue(client);
+  it('prevents self-unsuspend even when manage_users is active', async () => {
+    const { client, spies } = makeSupabaseMock();
+    requireAdminCapabilityMock.mockResolvedValue({
+      ok: true,
+      user: { id: TARGET_ID },
+      supabase: client,
+      capabilities: ['manage_users'],
+    });
 
     await unsuspendUserAction(makeFormData(TARGET_ID));
 
-    expect(spies.rpc).not.toHaveBeenCalled();
     expect(spies.update).not.toHaveBeenCalled();
     expect(spies.insert).not.toHaveBeenCalled();
     expect(revalidatePathMock).not.toHaveBeenCalled();
   });
 
   it('returns early for unauthenticated callers', async () => {
-    const { client, spies } = makeSupabaseMock();
-    getUserMock.mockResolvedValue(null);
-    createClientMock.mockResolvedValue(client);
+    requireAdminCapabilityMock.mockResolvedValue({
+      ok: false,
+      status: 401,
+      error: 'Authentication required for an active account.',
+    });
 
     await unsuspendUserAction(makeFormData(TARGET_ID));
 
-    expect(createClientMock).not.toHaveBeenCalled();
-    expect(spies.update).not.toHaveBeenCalled();
-    expect(spies.insert).not.toHaveBeenCalled();
     expect(revalidatePathMock).not.toHaveBeenCalled();
   });
 
   it('returns early for missing or invalid UUID userId', async () => {
-    getUserMock.mockResolvedValue({ id: ADMIN_ID });
-
     await unsuspendUserAction(makeFormData());
     await unsuspendUserAction(makeFormData('not-a-uuid'));
 
-    expect(getUserMock).not.toHaveBeenCalled();
-    expect(createClientMock).not.toHaveBeenCalled();
+    expect(requireAdminCapabilityMock).not.toHaveBeenCalled();
     expect(revalidatePathMock).not.toHaveBeenCalled();
   });
 
   it('does not log duplicate audit events or revalidate when target is already active', async () => {
-    const { client, spies } = makeSupabaseMock({ hasPermission: true, updatedRow: null });
-    getUserMock.mockResolvedValue({ id: ADMIN_ID });
-    createClientMock.mockResolvedValue(client);
+    const { client, spies } = makeSupabaseMock({ updatedRow: null });
+    requireAdminCapabilityMock.mockResolvedValue({
+      ok: true,
+      user: { id: ADMIN_ID },
+      supabase: client,
+      capabilities: ['manage_users'],
+    });
 
     await unsuspendUserAction(makeFormData(TARGET_ID));
 
@@ -164,17 +164,39 @@ describe('unsuspendUserAction', () => {
 
   it('does not log audit event or revalidate when profile update fails', async () => {
     const { client, spies } = makeSupabaseMock({
-      hasPermission: true,
       updatedRow: null,
       updateError: { message: 'insufficient privilege' },
     });
-    getUserMock.mockResolvedValue({ id: ADMIN_ID });
-    createClientMock.mockResolvedValue(client);
+    requireAdminCapabilityMock.mockResolvedValue({
+      ok: true,
+      user: { id: ADMIN_ID },
+      supabase: client,
+      capabilities: ['manage_users'],
+    });
 
     await unsuspendUserAction(makeFormData(TARGET_ID));
 
     expect(spies.update).toHaveBeenCalled();
     expect(spies.insert).not.toHaveBeenCalled();
     expect(revalidatePathMock).not.toHaveBeenCalled();
+  });
+
+  it('returns a warning instead of silent success when audit insert fails', async () => {
+    const { client } = makeSupabaseMock({ auditError: { message: 'audit down' } });
+    requireAdminCapabilityMock.mockResolvedValue({
+      ok: true,
+      user: { id: ADMIN_ID },
+      supabase: client,
+      capabilities: ['manage_users'],
+    });
+
+    const result = await unsuspendUserAction(makeFormData(TARGET_ID));
+
+    expect(result).toMatchObject({
+      ok: true,
+      tone: 'warning',
+      description: 'The account is active again, but the audit entry could not be recorded.',
+    });
+    expect(revalidatePathMock).toHaveBeenCalledWith('/directory');
   });
 });

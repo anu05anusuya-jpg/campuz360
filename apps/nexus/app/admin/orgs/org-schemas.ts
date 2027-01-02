@@ -36,6 +36,7 @@ export const ORG_ERROR_MESSAGES = {
   duplicate_member: 'This user is already a member of this organisational unit.',
   membership_not_found: 'Membership was not found or has already been removed.',
   permission_denied: 'Database permission denied (check RLS policies and table grants for authenticated).',
+  audit_failed: 'The change was saved, but the audit entry could not be recorded.',
   action_failed: 'Could not save the change. Please try again.',
 } as const;
 

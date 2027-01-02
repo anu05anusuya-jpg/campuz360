@@ -12,36 +12,46 @@ interface DirectoryRowActionsProps {
   profile: DirectoryProfile;
   currentUserId: string;
   roles: RoleOption[];
+  canManageUsers: boolean;
+  canAssignRoles: boolean;
 }
 
-export function DirectoryRowActions({ profile, currentUserId, roles }: DirectoryRowActionsProps) {
+export function DirectoryRowActions({
+  profile,
+  currentUserId,
+  roles,
+  canManageUsers,
+  canAssignRoles,
+}: DirectoryRowActionsProps) {
   return (
     <div className="flex flex-wrap gap-2">
-      <FormModal label={`Grant role to ${profile.display_name}`} title={`Grant role to ${profile.display_name}`} className="group">
-        <CampusToastForm
-          action={assignRoleAction}
-          className="space-y-3"
-          loading="Granting role..."
-          success={{ title: 'Role granted', description: 'The directory and role list are updated.' }}
-          error={{ title: 'Could not grant role', description: 'Please try again in a moment.' }}
-        >
-          <input type="hidden" name="userId" value={profile.id} />
-          <Select name="roleId" aria-label={`Role for ${profile.display_name}`}>
-            {roles.map((role) => (
-              <option key={role.id} value={role.id}>
-                {role.name}
-              </option>
-            ))}
-          </Select>
-          <Input
-            name="moduleScope"
-            aria-label={`Module scope for ${profile.display_name}`}
-            placeholder="Module scope (optional)"
-          />
-          <DialogFormFooter primary={<Button type="submit">Grant role</Button>} />
-        </CampusToastForm>
-      </FormModal>
-      {profile.is_active ? (
+      {canAssignRoles && roles.length > 0 ? (
+        <FormModal label={`Grant role to ${profile.display_name}`} title={`Grant role to ${profile.display_name}`} className="group">
+          <CampusToastForm
+            action={assignRoleAction}
+            className="space-y-3"
+            loading="Granting role..."
+            success={{ title: 'Role granted', description: 'The directory and role list are updated.' }}
+            error={{ title: 'Could not grant role', description: 'Please try again in a moment.' }}
+          >
+            <input type="hidden" name="userId" value={profile.id} />
+            <Select name="roleId" aria-label={`Role for ${profile.display_name}`}>
+              {roles.map((role) => (
+                <option key={role.id} value={role.id}>
+                  {role.name}
+                </option>
+              ))}
+            </Select>
+            <Input
+              name="moduleScope"
+              aria-label={`Module scope for ${profile.display_name}`}
+              placeholder="Module scope (optional)"
+            />
+            <DialogFormFooter primary={<Button type="submit">Grant role</Button>} />
+          </CampusToastForm>
+        </FormModal>
+      ) : null}
+      {canManageUsers && profile.is_active ? (
         <ConfirmDelete
           action={suspendUserAction}
           fields={{ userId: profile.id }}
@@ -55,7 +65,7 @@ export function DirectoryRowActions({ profile, currentUserId, roles }: Directory
           confirmLabel="Suspend account"
           headerKicker="Account access"
         />
-      ) : profile.id !== currentUserId ? (
+      ) : canManageUsers && profile.id !== currentUserId ? (
         <CampusToastForm
           action={unsuspendUserAction}
           loading="Unsuspending account..."

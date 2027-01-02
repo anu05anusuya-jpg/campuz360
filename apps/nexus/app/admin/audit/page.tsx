@@ -1,8 +1,9 @@
 import { redirect } from 'next/navigation';
-import { createClient } from '@campuz360/auth/server';
+import { getUserPermissions } from '@campuz360/auth/server';
 import { Badge, EmptyState, ItemCard, ListPagination, ListToolbar, ModuleChrome, PageIntro } from '@campuz360/ui';
 import { listRange, listTotalPages, parseListQuery } from '@campuz360/ui';
-import { requireActivePermission } from '../../../lib/access';
+import { requireActiveUser } from '../../../lib/access';
+import { recordAdminSecurityRead, requireAdminCapability } from '../../../lib/admin-grants-server';
 import { loadCampusInboxPreview } from '../../../lib/inbox-preview';
 import { nexusNav } from '../../../lib/nav';
 import {
@@ -18,12 +19,14 @@ export default async function AuditPage({
 }: {
   searchParams?: Promise<{ page?: string; pageSize?: string }>;
 }) {
-  const { user, permissions } = await requireActivePermission(['nexus.audit', 'nexus.admin']);
+  const user = await requireActiveUser();
+  const auth = await requireAdminCapability(['view_security_audit', 'manage_admins']);
+  if (!auth.ok) redirect(auth.status === 401 ? '/login' : '/');
+  const permissions = await getUserPermissions(user.id);
   const { page, pageSize } = parseListQuery((await searchParams) ?? {});
   const { from, to } = listRange(page, pageSize);
 
-  const supabase = await createClient();
-  const { data: rawEvents, count } = await supabase
+  const { data: rawEvents, count } = await auth.supabase
     .from('audit_events')
     .select('id, action, created_at, actor_id, target_id, meta', { count: 'exact' })
     .order('created_at', { ascending: false })
@@ -35,15 +38,17 @@ export default async function AuditPage({
   if (totalCount > 0 && page > totalPages) redirect(`/admin/audit?pageSize=${pageSize}&page=${totalPages}`);
   const profileIds = collectProfileIds(events);
   const { data: profiles } = profileIds.length
-    ? await supabase.from('profiles').select('id, display_name').in('id', profileIds)
+    ? await auth.supabase.from('profiles').select('id, display_name').in('id', profileIds)
     : { data: [] as ProfileRow[] };
+
+  await recordAdminSecurityRead(auth.supabase, 'page.admin.audit', { eventCount: events.length });
 
   const profileMap = buildProfileMap(profiles as ProfileRow[] | null);
   const formattedEvents = events.map((event) => formatAuditEvent(event, profileMap));
   const inbox = await loadCampusInboxPreview(user.id);
 
   return (
-    <ModuleChrome title="Nexus" moduleId="nexus" color="#00b3ee" homeHref="/nexus" currentPath="/nexus/admin/audit" nav={nexusNav(permissions)} permissions={permissions} {...inbox}>
+    <ModuleChrome title="Nexus" moduleId="nexus" color="#00b3ee" homeHref="/nexus" currentPath="/nexus/admin/audit" nav={nexusNav(permissions, auth.capabilities)} permissions={permissions} {...inbox}>
       <PageIntro kicker="Nexus" title="Access audit" description="Trace role grants, suspensions, and other identity changes." />
       <ListToolbar action="/nexus/admin/audit" pageSize={pageSize} totalCount={totalCount} noun="events" />
       {!formattedEvents.length ? (
